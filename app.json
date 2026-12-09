@@ -1,0 +1,12 @@
+{
+  "expo": {
+    "name": "Jarvis Mini",
+    "slug": "jarvis-mini",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "android": {
+      "package": "com.jarvismini.app"
+    }
+  }
+}

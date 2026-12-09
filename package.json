@@ -1,0 +1,21 @@
+{
+  "name": "jarvis-mini",
+  "version": "1.0.0",
+  "main": "expo/AppEntry.js",
+  "scripts": {
+    "start": "expo start"
+  },
+  "dependencies": {
+    "expo": "~52.0.0",
+    "expo-file-system": "~18.0.12",
+    "expo-speech": "~13.0.1",
+    "expo-status-bar": "~2.0.1",
+    "llama.rn": "0.10.1",
+    "react": "18.3.1",
+    "react-native": "0.76.9"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.25.0"
+  },
+  "private": true
+}
