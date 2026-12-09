@@ -73,6 +73,7 @@ export default function App() {
   async function loadModel(m) {
     setStage('loading');
     try {
+      if (ctxRef.current) { await ctxRef.current.release().catch(() => {}); ctxRef.current = null; }
       const path = (MODEL_DIR + m.file).replace('file://', '');
       ctxRef.current = await initLlama({
         model: path,
@@ -95,9 +96,11 @@ export default function App() {
     try {
       const result = await ctxRef.current.completion(
         {
-          messages: [{ role: 'system', content: SYSTEM_PROMPT }, ...history.slice(-6)],
+          messages: [{ role: 'system', content: SYSTEM_PROMPT }, ...history.slice(-4)],
           n_predict: 200,
-          temperature: 0.6,
+          temperature: 0.7,
+          top_p: 0.9,
+          penalty_repeat: 1.2,
           stop: ['<|im_end|>'],
         },
         (data) => {
@@ -158,8 +161,18 @@ export default function App() {
       <StatusBar style="light" />
       <View style={styles.header}>
         <Text style={styles.title}>JARVIS MINI</Text>
-        <TouchableOpacity onPress={() => { setSpeak(!speak); Speech.stop(); }}>
-          <Text style={styles.sub}>{speak ? '🔊 Ses açık' : '🔇 Ses kapalı'}</Text>
+        <View style={{ alignItems: 'flex-end' }}>
+          <TouchableOpacity onPress={() => { setSpeak(!speak); Speech.stop(); }}>
+            <Text style={styles.sub}>{speak ? '🔊 Ses açık' : '🔇 Ses kapalı'}</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+      <View style={styles.tools}>
+        <TouchableOpacity onPress={() => { Speech.stop(); setMessages([]); }}>
+          <Text style={styles.toolText}>🗑 Sohbeti temizle</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => setStage('pick')}>
+          <Text style={styles.toolText}>🔁 Model değiştir</Text>
         </TouchableOpacity>
       </View>
       <ScrollView
@@ -207,6 +220,8 @@ const styles = StyleSheet.create({
   err: { color: '#ff8a80', marginTop: 16, textAlign: 'center' },
   btn: { backgroundColor: '#12304a', borderColor: '#4fc3f7', borderWidth: 1, borderRadius: 10, padding: 14, marginTop: 14 },
   btnText: { color: '#fff', fontSize: 15, textAlign: 'center' },
+  tools: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 16, paddingBottom: 6 },
+  toolText: { color: '#8fb8d0', fontSize: 13 },
   list: { flex: 1, paddingHorizontal: 12 },
   bubble: { padding: 12, borderRadius: 12, marginVertical: 5, maxWidth: '85%' },
   user: { alignSelf: 'flex-end', backgroundColor: '#1565c0' },
