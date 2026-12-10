@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  View, Text, TextInput, TouchableOpacity, ScrollView, Linking,
+  View, Text, TextInput, TouchableOpacity, ScrollView, Linking, PermissionsAndroid,
   StyleSheet, ActivityIndicator, KeyboardAvoidingView, Platform, SafeAreaView,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
@@ -8,6 +8,7 @@ import * as FileSystem from 'expo-file-system';
 import * as Speech from 'expo-speech';
 import * as Contacts from 'expo-contacts';
 import { initLlama } from 'llama.rn';
+import { initWhisper } from 'whisper.rn';
 
 // ---- KOMUT AYRISTIRICI (saf JS) ----
 const WORD_NUM = { bir:1, iki:2, uc:3, dort:4, bes:5, alti:6, yedi:7, sekiz:8, dokuz:9, on:10, onbir:11, oniki:12 };
@@ -38,7 +39,24 @@ const APPS = {
   gmail: { url: 'mailto:' },
   tarayici: { url: 'https://www.google.com' },
   chrome: { url: 'https://www.google.com' },
+  facebook: { url: 'fb://' },
+  twitter: { url: 'twitter://' },
+  snapchat: { url: 'snapchat://' },
+  discord: { url: 'discord://' },
+  linkedin: { url: 'linkedin://' },
 };
+
+const HELP = 'Yapabildiklerim:\n• 7:30 için alarm kur\n• yarın 9\'da toplantı hatırlat\n• 10 dakika sayaç kur\n• not al: süt al / notlarımı oku / 2. notu sil\n• annemi ara / Ali\'ye mesaj at: geliyorum\n• 12*8+5 kaç eder\n• saat kaç / bugün günlerden ne\n• youtube aç / youtube\'da lofi ara\n• Kadıköy yol tarifi\n• google\'da hava durumu ara\n• Başka her şeyi modelle sohbet olarak konuşurum.';
+
+function reminderText(text) {
+  return text
+    .replace(/hat[ıi]rlat\w*/gi, '')
+    .replace(/\d{1,2}\s*[:.]\s*\d{2}\s*(?:['’]\s*)?(?:de|da|te|ta)?\b/gi, '')
+    .replace(/\b\d{1,2}\s*['’]?\s*(?:de|da|te|ta)\b/gi, '')
+    .replace(/\b(yar[ıi]n|bug[üu]n|sabah|ak[şs]am|saat)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s,:\-]+|[\s,:\-]+$/g, '') || 'Hatırlatma';
+}
 
 // Kucuk, guvenli hesap makinesi (eval kullanmaz)
 function evalMath(expr) {
@@ -77,7 +95,12 @@ function parseCommand(original) {
   const t = norm(text);
   let m;
 
+  // YARDIM
+  if (/^(yardim|komutlar|neler yapabilirsin|ne yapabilirsin)\??$/.test(t)) return { kind: 'say', text: HELP };
+
   // NOTLAR
+  m = t.match(/(\d+)\.?\s*(?:numarali\s+)?notu?\s+sil/);
+  if (m) return { kind: 'note_delete', index: +m[1] };
   if (/notlari?(mi)?\s+(sil|temizle)/.test(t)) return { kind: 'notes_clear' };
   if (/notlar/.test(t) && !/not\s+(al|et|yaz|ekle)/.test(t)) return { kind: 'notes_list' };
   m = t.match(/^(?:not\s+(?:al|et|yaz|ekle))\s*[:,\-]?\s*(.*)$/);
@@ -98,7 +121,8 @@ function parseCommand(original) {
   }
 
   // ALARM
-  if (/alarm/.test(t) && /(kur|ayarla|calsin|olustur|koy|ekle)/.test(t)) {
+  const isReminder = /hatirlat/.test(t) && !isTimer;
+  if ((/alarm/.test(t) && /(kur|ayarla|calsin|olustur|koy|ekle)/.test(t)) || isReminder) {
     let h = null, min = 0;
     let a = t.match(/(\d{1,2})\s*[:.]\s*(\d{2})/);
     if (a) { h = +a[1]; min = +a[2]; }
@@ -110,9 +134,9 @@ function parseCommand(original) {
     }
     if (h !== null && h <= 23 && min <= 59) {
       if (h < 12 && /(aksam|ogleden sonra|ogleden)/.test(t) && !/sabah/.test(t)) h += 12;
-      return { kind: 'alarm', hour: h, minutes: min };
+      return { kind: 'alarm', hour: h, minutes: min, message: isReminder ? reminderText(text) : undefined };
     }
-    return { kind: 'say', text: 'Saati anlayamadım. Örnek: "yarın 7:30 için alarm kur".' };
+    return { kind: 'say', text: 'Saati anlayamadım. Örnek: "yarın 7:30 için alarm kur" ya da "yarın 9\'da toplantı hatırlat".' };
   }
   if (/alarm/.test(t) && /(goster|ac|listele)/.test(t)) return { kind: 'open', key: 'alarmlar' };
 
@@ -207,10 +231,10 @@ async function runCommand(cmd) {
       await Linking.sendIntent('android.intent.action.SET_ALARM', [
         { key: 'android.intent.extra.alarm.HOUR', value: cmd.hour },
         { key: 'android.intent.extra.alarm.MINUTES', value: cmd.minutes },
-        { key: 'android.intent.extra.alarm.MESSAGE', value: 'Jarvis' },
+        { key: 'android.intent.extra.alarm.MESSAGE', value: cmd.message || 'Jarvis' },
         { key: 'android.intent.extra.alarm.SKIP_UI', value: true },
       ]);
-      return 'Alarm kuruldu: ' + two(cmd.hour) + ':' + two(cmd.minutes);
+      return 'Alarm kuruldu: ' + two(cmd.hour) + ':' + two(cmd.minutes) + (cmd.message ? ' (' + cmd.message + ')' : '');
     case 'timer':
       await Linking.sendIntent('android.intent.action.SET_TIMER', [
         { key: 'android.intent.extra.alarm.LENGTH', value: cmd.seconds },
@@ -228,6 +252,13 @@ async function runCommand(cmd) {
       const list = await readNotes();
       if (!list.length) return 'Hiç notun yok.';
       return list.map((n, i) => (i + 1) + '. ' + n.text).join('\n');
+    }
+    case 'note_delete': {
+      const list = await readNotes();
+      if (cmd.index < 1 || cmd.index > list.length) return 'Böyle bir not yok.';
+      const [gone] = list.splice(cmd.index - 1, 1);
+      await writeNotes(list);
+      return 'Silindi: ' + gone.text;
     }
     case 'notes_clear':
       await writeNotes([]);
@@ -288,7 +319,20 @@ const MODELS = [
   },
 ];
 
+const WHISPER = {
+  file: 'ggml-base.bin',
+  url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin',
+};
+
+function cleanVoice(raw) {
+  let t = (raw || '').replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+  if (t.length < 2) return '';
+  if (/altyaz[ıi]|izledi[gğ]iniz i[cç]in|abone ol/i.test(t)) return '';
+  return t;
+}
+
 const MODEL_DIR = FileSystem.documentDirectory + 'models/';
+const CHAT_FILE = FileSystem.documentDirectory + 'chat.json';
 const SYSTEM_PROMPT =
   'Sen Jarvis adında, telefonda çalışan kişisel bir asistansın. Her zaman Türkçe, kısa ve net cevap ver.';
 
@@ -301,12 +345,23 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [speak, setSpeak] = useState(true);
   const ctxRef = useRef(null);
+  const loadedRef = useRef(false);
+  const whisperRef = useRef(null);
+  const stopRef = useRef(null);
+  const sendRef = useRef(null);
+  const [listening, setListening] = useState(false);
+  const [voiceMsg, setVoiceMsg] = useState('');
   const scrollRef = useRef(null);
 
   useEffect(() => {
     (async () => {
       try {
         await FileSystem.makeDirectoryAsync(MODEL_DIR, { intermediates: true }).catch(() => {});
+        try {
+          const ci = await FileSystem.getInfoAsync(CHAT_FILE);
+          if (ci.exists) setMessages(JSON.parse(await FileSystem.readAsStringAsync(CHAT_FILE)));
+        } catch (e) {}
+        loadedRef.current = true;
         for (const m of MODELS) {
           const info = await FileSystem.getInfoAsync(MODEL_DIR + m.file);
           if (info.exists) { await loadModel(m); return; }
@@ -317,6 +372,11 @@ export default function App() {
       }
     })();
   }, []);
+
+  useEffect(() => {
+    if (!loadedRef.current || busy) return;
+    FileSystem.writeAsStringAsync(CHAT_FILE, JSON.stringify(messages.slice(-40))).catch(() => {});
+  }, [messages, busy]);
 
   async function download(m) {
     setError(''); setProgress(0); setStage('downloading');
@@ -352,8 +412,8 @@ export default function App() {
     }
   }
 
-  async function send() {
-    const text = input.trim();
+  async function send(override) {
+    const text = (typeof override === 'string' ? override : input).trim();
     if (!text || busy || !ctxRef.current) return;
     const cmd = parseCommand(text);
     if (cmd) {
@@ -395,6 +455,59 @@ export default function App() {
       setMessages([...history, { role: 'assistant', content: 'Hata: ' + String(e) }]);
     }
     setBusy(false);
+  }
+
+  sendRef.current = send;
+
+  async function ensureWhisper() {
+    if (whisperRef.current) return;
+    const path = MODEL_DIR + WHISPER.file;
+    const info = await FileSystem.getInfoAsync(path);
+    if (!info.exists) {
+      setVoiceMsg('Ses modeli indiriliyor: %0 (bir kez, ~140 MB)');
+      const tmp = path + '.part';
+      const dl = FileSystem.createDownloadResumable(WHISPER.url, tmp, {}, (p) => {
+        if (p.totalBytesExpectedToWrite > 0) {
+          setVoiceMsg('Ses modeli indiriliyor: %' + Math.round((p.totalBytesWritten / p.totalBytesExpectedToWrite) * 100));
+        }
+      });
+      await dl.downloadAsync();
+      await FileSystem.moveAsync({ from: tmp, to: path });
+    }
+    setVoiceMsg('Ses modeli yükleniyor...');
+    whisperRef.current = await initWhisper({ filePath: path });
+    setVoiceMsg('');
+  }
+
+  async function toggleMic() {
+    if (listening) { if (stopRef.current) stopRef.current(); return; }
+    if (busy) return;
+    try {
+      const perm = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
+      if (perm !== PermissionsAndroid.RESULTS.GRANTED) { setVoiceMsg('Mikrofon izni verilmedi.'); return; }
+      await ensureWhisper();
+      Speech.stop();
+      const { stop, subscribe } = await whisperRef.current.transcribeRealtime({
+        language: 'tr',
+        realtimeAudioSec: 12,
+        realtimeAudioSliceSec: 12,
+      });
+      stopRef.current = stop;
+      setListening(true);
+      setVoiceMsg('Dinliyorum... bitirince tekrar bas.');
+      let last = '';
+      subscribe((evt) => {
+        const text = cleanVoice(evt && evt.data && evt.data.result);
+        if (text) { last = text; setInput(text); }
+        if (evt && !evt.isCapturing) {
+          setListening(false); stopRef.current = null; setVoiceMsg('');
+          if (last) { setInput(''); sendRef.current(last); }
+        }
+      });
+    } catch (e) {
+      setListening(false); stopRef.current = null;
+      setVoiceMsg('Mikrofon hatası: ' + String(e));
+    }
   }
 
   if (stage !== 'chat') {
@@ -466,6 +579,7 @@ export default function App() {
         ))}
       </ScrollView>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        {!!voiceMsg && <Text style={styles.hint}>{voiceMsg}</Text>}
         <View style={styles.row}>
           <TextInput
             style={styles.input}
@@ -475,6 +589,9 @@ export default function App() {
             placeholderTextColor="#789"
             onSubmitEditing={send}
           />
+          <TouchableOpacity style={[styles.mic, listening && styles.micOn]} onPress={toggleMic}>
+            <Text style={styles.btnText}>{listening ? '⏹' : '🎤'}</Text>
+          </TouchableOpacity>
           <TouchableOpacity style={styles.send} onPress={send} disabled={busy}>
             <Text style={styles.btnText}>{busy ? '…' : 'Gönder'}</Text>
           </TouchableOpacity>
@@ -503,5 +620,7 @@ const styles = StyleSheet.create({
   msg: { color: '#fff', fontSize: 15 },
   row: { flexDirection: 'row', padding: 10, alignItems: 'center' },
   input: { flex: 1, backgroundColor: '#12202e', color: '#fff', borderRadius: 10, paddingHorizontal: 14, paddingVertical: 10, marginRight: 8 },
+  mic: { backgroundColor: '#12304a', borderRadius: 10, paddingHorizontal: 14, paddingVertical: 12, marginRight: 8 },
+  micOn: { backgroundColor: '#c62828' },
   send: { backgroundColor: '#1565c0', borderRadius: 10, paddingHorizontal: 16, paddingVertical: 12 },
 });
