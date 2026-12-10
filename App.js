@@ -1,12 +1,277 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  View, Text, TextInput, TouchableOpacity, ScrollView,
+  View, Text, TextInput, TouchableOpacity, ScrollView, Linking,
   StyleSheet, ActivityIndicator, KeyboardAvoidingView, Platform, SafeAreaView,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import * as FileSystem from 'expo-file-system';
 import * as Speech from 'expo-speech';
+import * as Contacts from 'expo-contacts';
 import { initLlama } from 'llama.rn';
+
+// ---- KOMUT AYRISTIRICI (saf JS) ----
+const WORD_NUM = { bir:1, iki:2, uc:3, dort:4, bes:5, alti:6, yedi:7, sekiz:8, dokuz:9, on:10, onbir:11, oniki:12 };
+
+function norm(s) {
+  return s.toLocaleLowerCase('tr-TR')
+    .replace(/ç/g, 'c').replace(/ğ/g, 'g').replace(/ı/g, 'i')
+    .replace(/ö/g, 'o').replace(/ş/g, 's').replace(/ü/g, 'u')
+    .replace(/[’`´]/g, "'");
+}
+
+const APPS = {
+  youtube: { url: 'vnd.youtube://' },
+  whatsapp: { url: 'whatsapp://send' },
+  spotify: { url: 'spotify:' },
+  instagram: { url: 'instagram://app' },
+  telegram: { url: 'tg://' },
+  harita: { url: 'geo:0,0?q=' },
+  maps: { url: 'geo:0,0?q=' },
+  kamera: { intent: 'android.media.action.IMAGE_CAPTURE' },
+  ayarlar: { intent: 'android.settings.SETTINGS' },
+  alarmlar: { intent: 'android.intent.action.SHOW_ALARMS' },
+  takvim: { url: 'content://com.android.calendar/time/' },
+  rehber: { url: 'content://contacts/people/' },
+  kisiler: { url: 'content://contacts/people/' },
+  mesajlar: { url: 'sms:' },
+  telefon: { url: 'tel:' },
+  gmail: { url: 'mailto:' },
+  tarayici: { url: 'https://www.google.com' },
+  chrome: { url: 'https://www.google.com' },
+};
+
+// Kucuk, guvenli hesap makinesi (eval kullanmaz)
+function evalMath(expr) {
+  const tokens = expr.match(/\d+(?:\.\d+)?|[()+\-*/]/g);
+  if (!tokens) return NaN;
+  let i = 0;
+  function parseExpr() {
+    let v = parseTerm();
+    while (tokens[i] === '+' || tokens[i] === '-') {
+      const op = tokens[i++]; const r = parseTerm();
+      v = op === '+' ? v + r : v - r;
+    }
+    return v;
+  }
+  function parseTerm() {
+    let v = parseFactor();
+    while (tokens[i] === '*' || tokens[i] === '/') {
+      const op = tokens[i++]; const r = parseFactor();
+      v = op === '*' ? v * r : v / r;
+    }
+    return v;
+  }
+  function parseFactor() {
+    const tk = tokens[i++];
+    if (tk === '-') return -parseFactor();
+    if (tk === '+') return parseFactor();
+    if (tk === '(') { const v = parseExpr(); i++; return v; }
+    return parseFloat(tk);
+  }
+  const out = parseExpr();
+  return i === tokens.length ? out : NaN;
+}
+
+function parseCommand(original) {
+  const text = original.trim();
+  const t = norm(text);
+  let m;
+
+  // NOTLAR
+  if (/notlari?(mi)?\s+(sil|temizle)/.test(t)) return { kind: 'notes_clear' };
+  if (/notlar/.test(t) && !/not\s+(al|et|yaz|ekle)/.test(t)) return { kind: 'notes_list' };
+  m = t.match(/^(?:not\s+(?:al|et|yaz|ekle))\s*[:,\-]?\s*(.*)$/);
+  if (m && m[1]) return { kind: 'note_add', text: text.slice(t.length - m[1].length).trim() };
+  m = t.match(/^(.+?)\s+(?:diye\s+)?not\s+(?:al|et|yaz|ekle)$/);
+  if (m) return { kind: 'note_add', text: text.slice(0, m[1].length).trim() };
+
+  // SAYAC
+  const isTimer = /sayac|zamanlayici|timer|geri\s*sayim/.test(t) ||
+    (/sonra/.test(t) && /(dakika|dk|saniye|sn)/.test(t) && /(alarm|hatirlat|uyandir)/.test(t));
+  if (isTimer) {
+    let secs = 0;
+    for (const x of t.matchAll(/(\d+)\s*(saat|dakika|dk|saniye|sn)/g)) {
+      const n = parseInt(x[1], 10);
+      secs += x[2] === 'saat' ? n * 3600 : (x[2] === 'dakika' || x[2] === 'dk') ? n * 60 : n;
+    }
+    if (secs > 0) return { kind: 'timer', seconds: secs };
+  }
+
+  // ALARM
+  if (/alarm/.test(t) && /(kur|ayarla|calsin|olustur|koy|ekle)/.test(t)) {
+    let h = null, min = 0;
+    let a = t.match(/(\d{1,2})\s*[:.]\s*(\d{2})/);
+    if (a) { h = +a[1]; min = +a[2]; }
+    else {
+      a = t.match(/(\d{1,2})(?!\d)/);
+      if (a) h = +a[1];
+      else { for (const w of t.split(/[^a-z]+/)) { if (WORD_NUM[w]) { h = WORD_NUM[w]; break; } } }
+      if (/bucuk/.test(t)) min = 30;
+    }
+    if (h !== null && h <= 23 && min <= 59) {
+      if (h < 12 && /(aksam|ogleden sonra|ogleden)/.test(t) && !/sabah/.test(t)) h += 12;
+      return { kind: 'alarm', hour: h, minutes: min };
+    }
+    return { kind: 'say', text: 'Saati anlayamadım. Örnek: "yarın 7:30 için alarm kur".' };
+  }
+  if (/alarm/.test(t) && /(goster|ac|listele)/.test(t)) return { kind: 'open', key: 'alarmlar' };
+
+  // SAAT / TARIH
+  if (/saat\s+kac/.test(t)) return { kind: 'time' };
+  if (/bugun\s+(gunlerden\s+ne|ayin\s+kaci|ne\s+gunu|tarih)|tarih\s+ne|bugunun\s+tarihi|gunlerden\s+ne|ayin\s+kaci/.test(t)) return { kind: 'date' };
+
+  // HESAP MAKINESI
+  let mathStr = t.replace(/hesapla|kac\s+eder|kactir|nedir|kac|=|\?/g, ' ')
+    .replace(/\bcarpi\b|\bx\b/g, '*').replace(/\barti\b/g, '+').replace(/\beksi\b/g, '-').replace(/\bbolu\b/g, '/')
+    .replace(/(\d),(\d)/g, '$1.$2').trim();
+  if (/^[\d\s.+\-*/()]+$/.test(mathStr) && /\d/.test(mathStr) && /[+\-*/]/.test(mathStr)) {
+    const r = evalMath(mathStr);
+    if (Number.isFinite(r)) return { kind: 'math', expr: mathStr.replace(/\s+/g, ' '), result: Math.round(r * 1e6) / 1e6 };
+  }
+
+  // MESAJ (rehberden isimle)
+  m = t.match(/^(.+?)'?(?:ye|ya|e|a)\s+(?:mesaj|sms)\s+(?:at|gonder|yaz)\s*[:,\-]?\s*(.*)$/);
+  if (m) return { kind: 'sms', name: text.slice(0, m[1].length), body: text.slice(t.length - m[2].length).trim() };
+
+  // YOUTUBE ARAMA
+  m = t.match(/^youtube(?:'?(?:da|de))?\s+(.+?)(?:\s+(?:ara|izle|cal|dinle|ac))?$/);
+  if (m && !['ac', 'baslat', 'calistir'].includes(m[1])) return { kind: 'youtube', q: text.slice(t.indexOf(m[1]), t.indexOf(m[1]) + m[1].length) };
+  // TELEFON ARAMA
+  if (/\bara\b/.test(t) && !/google|internet|web/.test(t)) {
+    const digits = t.replace(/[^\d]/g, '');
+    if (digits.length >= 7 && digits.length <= 13) return { kind: 'call', number: digits };
+    m = t.match(/^(.+?)\s+(?:ara|arasana|arar\s+misin)$/);
+    if (m) return { kind: 'call_name', name: text.slice(0, m[1].length) };
+  }
+
+  m = t.match(/^(.+?)\s+(?:cal|calsana|dinlet|dinle|izle|izlet)$/);
+  if (m) return { kind: 'youtube', q: text.slice(0, m[1].length) };
+
+  // YOL TARIFI
+  m = t.match(/^(.+?)\s+(?:icin\s+)?yol\s+tarifi(?:\s+(?:ver|al))?$/);
+  if (m) return { kind: 'nav', place: text.slice(0, m[1].length) };
+  m = t.match(/^yol\s+tarifi\s+(?:al\s+|ver\s+)?(.+)$/);
+  if (m) return { kind: 'nav', place: text.slice(t.length - m[1].length) };
+
+  // WEB ARAMA
+  m = t.match(/(?:google(?:'?da)?|internette|internetten|webde)\s+(.+?)(?:\s+(?:diye\s+)?(?:ara|arastir|aratir))?$/);
+  if (m && m[1]) return { kind: 'search', q: text.slice(t.indexOf(m[1]), t.indexOf(m[1]) + m[1].length) };
+  m = t.match(/^(.+?)\s+(?:hakkinda\s+)?arastir$/);
+  if (m) return { kind: 'search', q: text.slice(0, m[1].length) };
+
+  // UYGULAMA AC
+  if (/\b(ac|acar misin|baslat|calistir)\b/.test(t)) {
+    for (const key of Object.keys(APPS)) {
+      if (t.includes(key)) return { kind: 'open', key };
+    }
+    return { kind: 'say', text: 'Bu uygulamayı henüz tanımıyorum. Bildiklerim: ' + Object.keys(APPS).join(', ') + '.' };
+  }
+  return null;
+}
+
+
+
+// ---- KOMUT CALISTIRICI ----
+const NOTES_FILE = FileSystem.documentDirectory + 'notes.json';
+async function readNotes() {
+  try {
+    const info = await FileSystem.getInfoAsync(NOTES_FILE);
+    if (!info.exists) return [];
+    return JSON.parse(await FileSystem.readAsStringAsync(NOTES_FILE));
+  } catch (e) { return []; }
+}
+async function writeNotes(list) {
+  await FileSystem.writeAsStringAsync(NOTES_FILE, JSON.stringify(list));
+}
+const two = (n) => String(n).padStart(2, '0');
+
+// Rehberde isim ara: "annemi" -> "annem" -> "anne" diye harf harf kisaltarak dener
+async function findContact(rawName) {
+  const perm = await Contacts.requestPermissionsAsync();
+  if (perm.status !== 'granted') throw new Error('Rehber izni verilmedi');
+  let name = rawName.split(/['’]/)[0].trim();
+  while (name.length >= 3) {
+    const res = await Contacts.getContactsAsync({ name, fields: [Contacts.Fields.PhoneNumbers] });
+    const hit = res.data.find((c) => c.phoneNumbers && c.phoneNumbers.length);
+    if (hit) return { name: hit.name, number: hit.phoneNumbers[0].number.replace(/\s+/g, '') };
+    name = name.slice(0, -1);
+  }
+  return null;
+}
+
+async function runCommand(cmd) {
+  switch (cmd.kind) {
+    case 'say':
+      return cmd.text;
+    case 'alarm':
+      await Linking.sendIntent('android.intent.action.SET_ALARM', [
+        { key: 'android.intent.extra.alarm.HOUR', value: cmd.hour },
+        { key: 'android.intent.extra.alarm.MINUTES', value: cmd.minutes },
+        { key: 'android.intent.extra.alarm.MESSAGE', value: 'Jarvis' },
+        { key: 'android.intent.extra.alarm.SKIP_UI', value: true },
+      ]);
+      return 'Alarm kuruldu: ' + two(cmd.hour) + ':' + two(cmd.minutes);
+    case 'timer':
+      await Linking.sendIntent('android.intent.action.SET_TIMER', [
+        { key: 'android.intent.extra.alarm.LENGTH', value: cmd.seconds },
+        { key: 'android.intent.extra.alarm.MESSAGE', value: 'Jarvis' },
+        { key: 'android.intent.extra.alarm.SKIP_UI', value: true },
+      ]);
+      return 'Sayaç başladı: ' + Math.round(cmd.seconds / 60 * 10) / 10 + ' dakika.';
+    case 'note_add': {
+      const list = await readNotes();
+      list.push({ t: Date.now(), text: cmd.text });
+      await writeNotes(list);
+      return 'Not alındı: ' + cmd.text;
+    }
+    case 'notes_list': {
+      const list = await readNotes();
+      if (!list.length) return 'Hiç notun yok.';
+      return list.map((n, i) => (i + 1) + '. ' + n.text).join('\n');
+    }
+    case 'notes_clear':
+      await writeNotes([]);
+      return 'Tüm notlar silindi.';
+    case 'time':
+      return new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+    case 'date':
+      return new Date().toLocaleDateString('tr-TR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    case 'math':
+      return cmd.expr + ' = ' + String(cmd.result).replace('.', ',');
+    case 'call':
+      await Linking.openURL('tel:' + cmd.number);
+      return 'Arama ekranı açıldı: ' + cmd.number;
+    case 'call_name': {
+      const c = await findContact(cmd.name);
+      if (!c) return '"' + cmd.name + '" adında bir kişi rehberde bulunamadı.';
+      await Linking.openURL('tel:' + c.number);
+      return c.name + ' için arama ekranı açıldı.';
+    }
+    case 'sms': {
+      const c = await findContact(cmd.name);
+      if (!c) return '"' + cmd.name + '" adında bir kişi rehberde bulunamadı.';
+      await Linking.openURL('sms:' + c.number + '?body=' + encodeURIComponent(cmd.body));
+      return c.name + ' için mesaj hazırlandı, göndermek sana kaldı.';
+    }
+    case 'youtube':
+      await Linking.openURL('https://www.youtube.com/results?search_query=' + encodeURIComponent(cmd.q));
+      return 'YouTube\'da aranıyor: ' + cmd.q;
+    case 'nav':
+      await Linking.openURL('https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(cmd.place));
+      return 'Yol tarifi açılıyor: ' + cmd.place;
+    case 'search':
+      await Linking.openURL('https://www.google.com/search?q=' + encodeURIComponent(cmd.q));
+      return 'Google\'da aranıyor: ' + cmd.q;
+    case 'open': {
+      const app = APPS[cmd.key];
+      if (app.intent) await Linking.sendIntent(app.intent);
+      else await Linking.openURL(app.url);
+      return cmd.key + ' açılıyor.';
+    }
+    default:
+      return 'Bu komutu anlayamadım.';
+  }
+}
 
 const MODELS = [
   {
@@ -90,6 +355,15 @@ export default function App() {
   async function send() {
     const text = input.trim();
     if (!text || busy || !ctxRef.current) return;
+    const cmd = parseCommand(text);
+    if (cmd) {
+      setInput('');
+      let reply;
+      try { reply = await runCommand(cmd); } catch (e) { reply = 'Komut çalışmadı: ' + String(e); }
+      setMessages((cur) => [...cur, { role: 'user', content: text }, { role: 'assistant', content: reply }]);
+      if (speak) { Speech.stop(); Speech.speak(reply, { language: 'tr-TR' }); }
+      return;
+    }
     setInput(''); setBusy(true);
     const history = [...messages, { role: 'user', content: text }];
     setMessages([...history, { role: 'assistant', content: '' }]);
@@ -182,7 +456,7 @@ export default function App() {
       >
         {messages.length === 0 && (
           <Text style={styles.hint}>
-            Yaz ya da klavyedeki mikrofon tuşuyla konuş. Uçak modunda da çalışır.
+            Yaz ya da klavyedeki mikrofon tuşuyla konuş.\n\nÖrnekler:\n• 7:30 için alarm kur\n• 10 dakika sayaç kur\n• not al: süt al\n• notlarımı oku\n• youtube aç\n• google'da hava durumu ara\n• annemi ara\n• Ali'ye mesaj at: geliyorum\n• 12*8+5 kaç eder\n• saat kaç\n• Kadıköy yol tarifi\n• youtube'da lofi ara
           </Text>
         )}
         {messages.map((m, i) => (
