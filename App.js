@@ -12,6 +12,7 @@ import { initWhisper } from 'whisper.rn';
 
 // ---- KOMUT AYRISTIRICI (saf JS) ----
 const WORD_NUM = { bir:1, iki:2, uc:3, dort:4, bes:5, alti:6, yedi:7, sekiz:8, dokuz:9, on:10, onbir:11, oniki:12 };
+const BIG_NUM = { sifir:0, bir:1, iki:2, uc:3, dort:4, bes:5, alti:6, yedi:7, sekiz:8, dokuz:9, on:10, yirmi:20, otuz:30, kirk:40, elli:50, altmis:60, yetmis:70, seksen:80, doksan:90, yuz:100 };
 
 function norm(s) {
   return s.toLocaleLowerCase('tr-TR')
@@ -19,6 +20,7 @@ function norm(s) {
     .replace(/ö/g, 'o').replace(/ş/g, 's').replace(/ü/g, 'u')
     .replace(/[’`´]/g, "'");
 }
+const pick = (a) => a[Math.floor(Math.random() * a.length)];
 
 const APPS = {
   youtube: { url: 'vnd.youtube://' },
@@ -45,8 +47,12 @@ const APPS = {
   discord: { url: 'discord://' },
   linkedin: { url: 'linkedin://' },
 };
+const ALIASES = {
+  'fotograf makinesi': 'kamera', muzik: 'spotify', muzig: 'spotify', mail: 'gmail', 'e-posta': 'gmail',
+  internet: 'tarayici', mesaj: 'mesajlar', kisi: 'rehber', saat: 'alarmlar', ayar: 'ayarlar',
+};
 
-const HELP = 'Yapabildiklerim:\n• 7:30 için alarm kur\n• yarın 9\'da toplantı hatırlat\n• 10 dakika sayaç kur\n• not al: süt al / notlarımı oku / 2. notu sil\n• annemi ara / Ali\'ye mesaj at: geliyorum\n• 12*8+5 kaç eder\n• saat kaç / bugün günlerden ne\n• youtube aç / youtube\'da lofi ara\n• Kadıköy yol tarifi\n• google\'da hava durumu ara\n• Başka her şeyi modelle sohbet olarak konuşurum.';
+const HELP = 'Yapabildiklerim:\n• 7:30 için alarm kur / beni yedide uyandır\n• yarın 9\'da toplantı hatırlat\n• 10 dakika sayaç kur / yarım saat sonra uyandır\n• not al: süt al / notlarımı oku / 2. notu sil\n• annemi ara / Ali\'ye mesaj at: geliyorum\n• 12*8+5 kaç eder / 200\'ün yüzde 15\'i\n• saat kaç / bugün günlerden ne\n• youtube aç / youtube\'da lofi ara\n• Kadıköy yol tarifi / yakınımdaki eczane\n• google\'da hava durumu ara\n• yazı tura at / zar at / şaka yap\n• Başka her şeyi modelle sohbet olarak konuşurum.';
 
 function reminderText(text) {
   return text
@@ -90,63 +96,107 @@ function evalMath(expr) {
   return i === tokens.length ? out : NaN;
 }
 
+function hourFromWords(t) {
+  for (const w of t.split(/[^a-z]+/)) {
+    if (WORD_NUM[w]) return WORD_NUM[w];
+    const base = w.replace(/(de|da|te|ta|ye|ya|e|a)$/, '');
+    if (base && WORD_NUM[base]) return WORD_NUM[base];
+  }
+  return null;
+}
+
+const CALL_VERBS = '(?:ara|arar\\s+misin|arasana|arayabilir\\s+misin|arayalim|aramak\\s+istiyorum|telefon\\s+et|telefon\\s+ac|telefon\\s+edelim)';
+
 function parseCommand(original) {
   const text = original.trim();
   const t = norm(text);
+  const bare = t.replace(/[!?.,\s]+$/, '');
   let m;
 
   // YARDIM
-  if (/^(yardim|komutlar|neler yapabilirsin|ne yapabilirsin)\??$/.test(t)) return { kind: 'say', text: HELP };
+  if (/^(yardim|komutlar|neler yapabilirsin|ne yapabilirsin|ne yapabiliyorsun)$/.test(bare)) return { kind: 'say', text: HELP };
+
+  // SOHBET KISAYOLLARI (tam eslesme)
+  if (/^(merhaba|merhabalar|selam|selamlar|slm|mrb|hey|heyy)$/.test(bare)) return { kind: 'say', text: pick(['Merhaba! Ne yapayım?', 'Selam! Dinliyorum.', 'Merhaba, buyur.']) };
+  if (/^(gunaydin)$/.test(bare)) return { kind: 'say', text: 'Günaydın! Bugün ne yapıyoruz?' };
+  if (/^(iyi geceler|iyi aksamlar|iyi gunler)$/.test(bare)) return { kind: 'say', text: 'Sana da! 🙂' };
+  if (/^(nasilsin|naber|ne haber|nasil gidiyor|nbr)$/.test(bare)) return { kind: 'say', text: pick(['İyiyim, sağ ol! Sen nasılsın?', 'Gayet iyiyim. Sana nasıl yardımcı olayım?']) };
+  if (/^(tesekkurler|tesekkur ederim|sag ol|sagol|eyvallah|saol)$/.test(bare)) return { kind: 'say', text: pick(['Rica ederim!', 'Ne demek, her zaman.']) };
+  if (/^(sen kimsin|kimsin|adin ne|ismin ne|adini soyle)$/.test(bare)) return { kind: 'say', text: 'Ben Jarvis Mini. Telefonunda internetsiz çalışan küçük bir asistanım. Komutlar için "yardım" yaz.' };
+  if (/yazi\s*tura/.test(t)) return { kind: 'say', text: pick(['Yazı!', 'Tura!']) };
+  if (/\bzar\s+(at|sal)|zar\s*at/.test(t)) return { kind: 'say', text: 'Zar: ' + (1 + Math.floor(Math.random() * 6)) };
+  if (/(saka|fikra|espri)\s*(yap|anlat|soyle)|(yap|anlat|soyle)\s+.*(saka|fikra|espri)/.test(t)) {
+    return { kind: 'say', text: pick([
+      'Temel neden kapıyı çalmış? Çünkü zili bozuk, kapıyı da başkası açmış.',
+      'Bilgisayar neden soğuk almış? Çünkü penceresi açıkmış.',
+      'Telefon neden okula gitmiş? Şarjı bitince ders çalışmak istemiş.',
+      'Kitapçıya gitmişim, "Kitaplar bedava mı?" demiş. "Hayır, ama okumak bedava" dedi.',
+    ]) };
+  }
 
   // NOTLAR
   m = t.match(/(\d+)\.?\s*(?:numarali\s+)?notu?\s+sil/);
   if (m) return { kind: 'note_delete', index: +m[1] };
   if (/notlari?(mi)?\s+(sil|temizle)/.test(t)) return { kind: 'notes_clear' };
   if (/notlar/.test(t) && !/not\s+(al|et|yaz|ekle)/.test(t)) return { kind: 'notes_list' };
-  m = t.match(/^(?:not\s+(?:al|et|yaz|ekle))\s*[:,\-]?\s*(.*)$/);
+  m = t.match(/^(?:bir\s+)?not\s+(?:al|et|yaz|ekle)\s*[:,\-]?\s*(.*)$/) || t.match(/^not\s*:\s*(.*)$/);
   if (m && m[1]) return { kind: 'note_add', text: text.slice(t.length - m[1].length).trim() };
-  m = t.match(/^(.+?)\s+(?:diye\s+)?not\s+(?:al|et|yaz|ekle)$/);
-  if (m) return { kind: 'note_add', text: text.slice(0, m[1].length).trim() };
+  m = t.match(/^(?:sunu\s+|bunu\s+)?(.+?)\s+(?:diye\s+)?not\s+(?:al|et|yaz|ekle)$/);
+  if (m) return { kind: 'note_add', text: text.slice(t.indexOf(m[1]), t.indexOf(m[1]) + m[1].length).trim() };
 
   // SAYAC
-  const isTimer = /sayac|zamanlayici|timer|geri\s*sayim/.test(t) ||
-    (/sonra/.test(t) && /(dakika|dk|saniye|sn)/.test(t) && /(alarm|hatirlat|uyandir)/.test(t));
+  const tt = t.replace(/yarim\s+saat/g, '30 dakika')
+    .replace(/\b(bir|iki|uc|dort|bes|alti|yedi|sekiz|dokuz|on|yirmi|otuz|kirk|elli)\s+(saat|dakika|dk|saniye|sn)/g, (x, w, u) => BIG_NUM[w] + ' ' + u);
+  const isTimer = /sayac|zamanlayici|timer|geri\s*sayim/.test(tt) ||
+    (/sonra/.test(tt) && /(dakika|dk|saniye|sn|saat)/.test(tt) && /(alarm|hatirlat|uyandir|cal)/.test(tt));
   if (isTimer) {
     let secs = 0;
-    for (const x of t.matchAll(/(\d+)\s*(saat|dakika|dk|saniye|sn)/g)) {
+    for (const x of tt.matchAll(/(\d+)\s*(saat|dakika|dk|saniye|sn)/g)) {
       const n = parseInt(x[1], 10);
       secs += x[2] === 'saat' ? n * 3600 : (x[2] === 'dakika' || x[2] === 'dk') ? n * 60 : n;
     }
     if (secs > 0) return { kind: 'timer', seconds: secs };
   }
 
-  // ALARM
+  // ALARM / HATIRLATICI / UYANDIR
   const isReminder = /hatirlat/.test(t) && !isTimer;
-  if ((/alarm/.test(t) && /(kur|ayarla|calsin|olustur|koy|ekle)/.test(t)) || isReminder) {
+  const wantsWake = /uyandir/.test(t) && !isTimer;
+  if ((/alarm/.test(t) && /(kur|ayarla|calsin|olustur|koy|ekle|caldir)/.test(t)) || isReminder || wantsWake) {
     let h = null, min = 0;
     let a = t.match(/(\d{1,2})\s*[:.]\s*(\d{2})/);
     if (a) { h = +a[1]; min = +a[2]; }
     else {
       a = t.match(/(\d{1,2})(?!\d)/);
       if (a) h = +a[1];
-      else { for (const w of t.split(/[^a-z]+/)) { if (WORD_NUM[w]) { h = WORD_NUM[w]; break; } } }
+      else h = hourFromWords(t);
       if (/bucuk/.test(t)) min = 30;
     }
     if (h !== null && h <= 23 && min <= 59) {
       if (h < 12 && /(aksam|ogleden sonra|ogleden)/.test(t) && !/sabah/.test(t)) h += 12;
       return { kind: 'alarm', hour: h, minutes: min, message: isReminder ? reminderText(text) : undefined };
     }
-    return { kind: 'say', text: 'Saati anlayamadım. Örnek: "yarın 7:30 için alarm kur" ya da "yarın 9\'da toplantı hatırlat".' };
+    return { kind: 'say', text: 'Saati anlayamadım. Örnek: "yarın 7:30 için alarm kur", "beni yedide uyandır" ya da "yarın 9\'da toplantı hatırlat".' };
   }
   if (/alarm/.test(t) && /(goster|ac|listele)/.test(t)) return { kind: 'open', key: 'alarmlar' };
 
   // SAAT / TARIH
-  if (/saat\s+kac/.test(t)) return { kind: 'time' };
-  if (/bugun\s+(gunlerden\s+ne|ayin\s+kaci|ne\s+gunu|tarih)|tarih\s+ne|bugunun\s+tarihi|gunlerden\s+ne|ayin\s+kaci/.test(t)) return { kind: 'date' };
+  if (/saat\s+kac|saat\s+ne\b|saat\s+nedir|saati\s+(kac|soyle)|su\s+an\s+saat/.test(t)) return { kind: 'time' };
+  if (/bugun\s+(gunlerden\s+ne|ayin\s+kaci|ne\s+gunu|tarih)|tarih\s+ne|bugunun\s+tarihi|gunlerden\s+ne|ayin\s+kaci|hangi\s+gundeyiz/.test(t)) return { kind: 'date' };
 
-  // HESAP MAKINESI
-  let mathStr = t.replace(/hesapla|kac\s+eder|kactir|nedir|kac|=|\?/g, ' ')
-    .replace(/\bcarpi\b|\bx\b/g, '*').replace(/\barti\b/g, '+').replace(/\beksi\b/g, '-').replace(/\bbolu\b/g, '/')
+  // YUZDE
+  m = t.match(/(\d+(?:[.,]\d+)?)\s*(?:'?\w*)?\s+yuzde\s+(\d+(?:[.,]\d+)?)/);
+  if (m) {
+    const a = parseFloat(m[1].replace(',', '.')), b = parseFloat(m[2].replace(',', '.'));
+    return { kind: 'math', expr: m[1] + ' sayısının %' + m[2] + '\'i', result: Math.round(a * b / 100 * 1e6) / 1e6 };
+  }
+
+  // HESAP MAKINESI (rakam ve yazi ile)
+  let mathStr = t;
+  if (/(carpi|arti|eksi|bolu|kere)/.test(t)) {
+    mathStr = mathStr.replace(/\b(sifir|bir|iki|uc|dort|bes|alti|yedi|sekiz|dokuz|on|yirmi|otuz|kirk|elli|altmis|yetmis|seksen|doksan|yuz)\b/g, (w) => String(BIG_NUM[w]));
+  }
+  mathStr = mathStr.replace(/hesapla|kac\s+eder|kactir|nedir|kac|=|\?/g, ' ')
+    .replace(/\bcarpi\b|\bkere\b|\bx\b/g, '*').replace(/\barti\b/g, '+').replace(/\beksi\b/g, '-').replace(/\bbolu\b/g, '/')
     .replace(/(\d),(\d)/g, '$1.$2').trim();
   if (/^[\d\s.+\-*/()]+$/.test(mathStr) && /\d/.test(mathStr) && /[+\-*/]/.test(mathStr)) {
     const r = evalMath(mathStr);
@@ -154,46 +204,58 @@ function parseCommand(original) {
   }
 
   // MESAJ (rehberden isimle)
+  m = t.match(/^(.+?)'?(?:ye|ya|e|a)\s+(.+?)\s+diye\s+(?:mesaj|sms)\s+(?:at|gonder|yaz)$/);
+  if (m) { const i = t.indexOf(m[2], m[1].length); return { kind: 'sms', name: text.slice(0, m[1].length), body: text.slice(i, i + m[2].length).trim() }; }
   m = t.match(/^(.+?)'?(?:ye|ya|e|a)\s+(?:mesaj|sms)\s+(?:at|gonder|yaz)\s*[:,\-]?\s*(.*)$/);
+  if (m) return { kind: 'sms', name: text.slice(0, m[1].length), body: text.slice(t.length - m[2].length).trim() };
+  m = t.match(/^(.+?)'?(?:ye|ya|e|a)\s+de\s+ki\s*[:,\-]?\s*(.+)$/);
   if (m) return { kind: 'sms', name: text.slice(0, m[1].length), body: text.slice(t.length - m[2].length).trim() };
 
   // YOUTUBE ARAMA
   m = t.match(/^youtube(?:'?(?:da|de))?\s+(.+?)(?:\s+(?:ara|izle|cal|dinle|ac))?$/);
   if (m && !['ac', 'baslat', 'calistir'].includes(m[1])) return { kind: 'youtube', q: text.slice(t.indexOf(m[1]), t.indexOf(m[1]) + m[1].length) };
+
   // TELEFON ARAMA
-  if (/\bara\b/.test(t) && !/google|internet|web/.test(t)) {
+  if (new RegExp('\\b' + CALL_VERBS + '\\b').test(t) && !/google|internet|web/.test(t)) {
     const digits = t.replace(/[^\d]/g, '');
     if (digits.length >= 7 && digits.length <= 13) return { kind: 'call', number: digits };
-    m = t.match(/^(.+?)\s+(?:ara|arasana|arar\s+misin)$/);
+    m = t.match(new RegExp('^(.+?)\\s+' + CALL_VERBS + '$'));
     if (m) return { kind: 'call_name', name: text.slice(0, m[1].length) };
   }
 
   m = t.match(/^(.+?)\s+(?:cal|calsana|dinlet|dinle|izle|izlet)$/);
   if (m) return { kind: 'youtube', q: text.slice(0, m[1].length) };
 
+  // YAKINIMDAKI
+  m = t.match(/^(?:bana\s+)?(?:yakinimdaki|en\s+yakin|yakindaki|civardaki)\s+(.+?)(?:\s+(?:goster|bul|ara|nerede))?$/);
+  if (m) { const i = t.indexOf(m[1]); return { kind: 'nearby', q: text.slice(i, i + m[1].length) }; }
+
   // YOL TARIFI
   m = t.match(/^(.+?)\s+(?:icin\s+)?yol\s+tarifi(?:\s+(?:ver|al))?$/);
   if (m) return { kind: 'nav', place: text.slice(0, m[1].length) };
   m = t.match(/^yol\s+tarifi\s+(?:al\s+|ver\s+)?(.+)$/);
   if (m) return { kind: 'nav', place: text.slice(t.length - m[1].length) };
+  m = t.match(/^(.+?)'?(?:ye|ya|e|a)\s+(?:nasil\s+gidilir|gitmek\s+istiyorum|gidelim|gitmek\s+icin\s+yol\s+tarifi)/);
+  if (m) return { kind: 'nav', place: text.slice(0, m[1].length) };
 
   // WEB ARAMA
-  m = t.match(/(?:google(?:'?da)?|internette|internetten|webde)\s+(.+?)(?:\s+(?:diye\s+)?(?:ara|arastir|aratir))?$/);
-  if (m && m[1]) return { kind: 'search', q: text.slice(t.indexOf(m[1]), t.indexOf(m[1]) + m[1].length) };
+  m = t.match(/^(.+?)\s+(?:icin\s+)?(?:google'?da|internette|internetten)\s+(?:ara|arastir|bak)$/);
+  if (m) return { kind: 'search', q: text.slice(0, m[1].length) };
+  m = t.match(/(?:google(?:'?da)?|internette|internetten|webde)\s+(.+?)(?:\s+(?:diye\s+)?(?:ara|arastir|aratir|bak))?$/);
+  if (m && m[1] && !/^(ara|arastir|aratir|bak)$/.test(m[1])) return { kind: 'search', q: text.slice(t.indexOf(m[1]), t.indexOf(m[1]) + m[1].length) };
+  m = t.match(/^(.+?)\s+(?:diye\s+)?(?:google'?la|googla|internetten\s+bak)$/);
+  if (m) return { kind: 'search', q: text.slice(0, m[1].length) };
   m = t.match(/^(.+?)\s+(?:hakkinda\s+)?arastir$/);
   if (m) return { kind: 'search', q: text.slice(0, m[1].length) };
 
   // UYGULAMA AC
-  if (/\b(ac|acar misin|baslat|calistir)\b/.test(t)) {
-    for (const key of Object.keys(APPS)) {
-      if (t.includes(key)) return { kind: 'open', key };
-    }
+  if (/\b(ac|acar\s+misin|acsana|baslat|calistir|gir|girer\s+misin)\b/.test(t)) {
+    for (const key of Object.keys(APPS)) { if (t.includes(key)) return { kind: 'open', key }; }
+    for (const al of Object.keys(ALIASES)) { if (t.includes(al)) return { kind: 'open', key: ALIASES[al] }; }
     return { kind: 'say', text: 'Bu uygulamayı henüz tanımıyorum. Bildiklerim: ' + Object.keys(APPS).join(', ') + '.' };
   }
   return null;
 }
-
-
 
 // ---- KOMUT CALISTIRICI ----
 const NOTES_FILE = FileSystem.documentDirectory + 'notes.json';
@@ -287,6 +349,9 @@ async function runCommand(cmd) {
     case 'youtube':
       await Linking.openURL('https://www.youtube.com/results?search_query=' + encodeURIComponent(cmd.q));
       return 'YouTube\'da aranıyor: ' + cmd.q;
+    case 'nearby':
+      await Linking.openURL('geo:0,0?q=' + encodeURIComponent(cmd.q));
+      return 'Haritada aranıyor: ' + cmd.q;
     case 'nav':
       await Linking.openURL('https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(cmd.place));
       return 'Yol tarifi açılıyor: ' + cmd.place;
@@ -329,6 +394,25 @@ function cleanVoice(raw) {
   if (t.length < 2) return '';
   if (/altyaz[ıi]|izledi[gğ]iniz i[cç]in|abone ol/i.test(t)) return '';
   return t;
+}
+
+
+const VOICE_WAV = FileSystem.cacheDirectory + 'voice.wav';
+
+// Kayit dosyasi, bitis olayindan biraz sonra yazilabiliyor: hazir olana kadar bekle, sonra cozumle
+async function transcribeSaved(ctx) {
+  let prev = -1;
+  for (let i = 0; i < 20; i++) {
+    const info = await FileSystem.getInfoAsync(VOICE_WAV);
+    if (info.exists && info.size > 16000 && info.size === prev) break;
+    prev = info.exists ? info.size : -1;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  const info = await FileSystem.getInfoAsync(VOICE_WAV);
+  if (!info.exists || info.size < 16000) return '';
+  const { promise } = ctx.transcribe(VOICE_WAV, { language: 'tr', maxThreads: 4 });
+  const res = await promise;
+  return cleanVoice(res && res.result);
 }
 
 const MODEL_DIR = FileSystem.documentDirectory + 'models/';
@@ -487,21 +571,33 @@ export default function App() {
       if (perm !== PermissionsAndroid.RESULTS.GRANTED) { setVoiceMsg('Mikrofon izni verilmedi.'); return; }
       await ensureWhisper();
       Speech.stop();
-      const { stop, subscribe } = await whisperRef.current.transcribeRealtime({
+      await FileSystem.deleteAsync(VOICE_WAV, { idempotent: true });
+      const ctx = whisperRef.current;
+      const { stop, subscribe } = await ctx.transcribeRealtime({
         language: 'tr',
-        realtimeAudioSec: 12,
-        realtimeAudioSliceSec: 12,
+        realtimeAudioSec: 15,
+        realtimeAudioSliceSec: 15,
+        realtimeAudioMinSec: 15,
+        audioOutputPath: VOICE_WAV.replace('file://', ''),
       });
       stopRef.current = stop;
       setListening(true);
-      setVoiceMsg('Dinliyorum... bitirince tekrar bas.');
-      let last = '';
-      subscribe((evt) => {
-        const text = cleanVoice(evt && evt.data && evt.data.result);
-        if (text) { last = text; setInput(text); }
-        if (evt && !evt.isCapturing) {
-          setListening(false); stopRef.current = null; setVoiceMsg('');
-          if (last) { setInput(''); sendRef.current(last); }
+      setVoiceMsg('Dinliyorum... bitirince ⏹ tuşuna bas (en fazla 15 sn).');
+      subscribe(async (evt) => {
+        if (!evt) return;
+        if (evt.error) setVoiceMsg('Hata: ' + evt.error);
+        if (evt.isCapturing) return;
+        setListening(false); stopRef.current = null;
+        try {
+          let text = cleanVoice(evt.data && evt.data.result);
+          if (!text) {
+            setVoiceMsg('Çözümlüyorum...');
+            text = await transcribeSaved(ctx);
+          }
+          if (text) { setVoiceMsg(''); setInput(''); sendRef.current(text); }
+          else setVoiceMsg('Ses algılanamadı. Biraz yakın ve net konuşup tekrar dene.');
+        } catch (e) {
+          setVoiceMsg('Çözümleme hatası: ' + String(e));
         }
       });
     } catch (e) {
